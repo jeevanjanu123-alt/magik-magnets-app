@@ -5,10 +5,13 @@
   "server": {
     "url": "https://magnets.magikballoons.com/app/",
     "cleartext": true,
-    "allowNavigation": ["magnets.magikballoons.com"],
+    "allowNavigation": [
+      "magnets.magikballoons.com"
+    ],
     "errorPath": "offline.html"
   },
   "android": {
     "backgroundColor": "#2b1633"
-  }
+  },
+  "appendUserAgent": "MagikMagnetsApp/1"
 }
