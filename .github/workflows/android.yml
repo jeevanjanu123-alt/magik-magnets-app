@@ -1,0 +1,49 @@
+name: Build Android app
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: Install
+        run: |
+          npm install --no-audit --no-fund
+          python3 -m pip install --quiet pillow
+      - name: Create Android project
+        env:
+          RUN: ${{ github.run_number }}
+        run: |
+          npx cap add android
+          python3 scripts/patch-android.py
+          npx cap sync android
+      - name: Build
+        working-directory: android
+        run: ./gradlew --no-daemon assembleRelease
+      - name: Sign
+        env:
+          KS_B64: ${{ secrets.KEYSTORE_B64 }}
+          KS_PASS: ${{ secrets.KEYSTORE_PASS }}
+        run: |
+          echo "$KS_B64" | base64 -d > magik.jks
+          BT=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)
+          IN=android/app/build/outputs/apk/release/app-release-unsigned.apk
+          $BT/zipalign -f -p 4 $IN aligned.apk
+          $BT/apksigner sign --ks magik.jks --ks-key-alias magik --ks-pass env:KS_PASS --key-pass env:KS_PASS --out MagikMagnets-${{ github.run_number }}.apk aligned.apk
+          $BT/apksigner verify MagikMagnets-${{ github.run_number }}.apk
+          rm magik.jks
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MagikMagnets-apk
+          path: MagikMagnets-*.apk
