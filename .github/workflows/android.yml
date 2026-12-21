@@ -4,7 +4,7 @@ on:
     branches: [main]
   workflow_dispatch:
 permissions:
-  contents: read
+  contents: write
 jobs:
   apk:
     runs-on: ubuntu-latest
@@ -34,16 +34,23 @@ jobs:
       - name: Sign
         env:
           KS_B64: ${{ secrets.KEYSTORE_B64 }}
-          KS_PASS: ${{ secrets.KEYSTORE_PASS }}
+          KS_PASS_SECRET: ${{ secrets.KEYSTORE_PASS }}
         run: |
-          echo "$KS_B64" | base64 -d > magik.jks
+          # private key when the secrets exist (Play Store), else the test key in keys/test.jks
+          if [ -n "$KS_B64" ]; then echo "$KS_B64" | base64 -d > magik.jks; export KS_PASS="$KS_PASS_SECRET"; else cp keys/test.jks magik.jks; export KS_PASS=magik-test-key; fi
           BT=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)
           IN=android/app/build/outputs/apk/release/app-release-unsigned.apk
           $BT/zipalign -f -p 4 $IN aligned.apk
-          $BT/apksigner sign --ks magik.jks --ks-key-alias magik --ks-pass env:KS_PASS --key-pass env:KS_PASS --out MagikMagnets-${{ github.run_number }}.apk aligned.apk
-          $BT/apksigner verify MagikMagnets-${{ github.run_number }}.apk
+          $BT/apksigner sign --ks magik.jks --ks-key-alias magik --ks-pass env:KS_PASS --key-pass env:KS_PASS --out MagikMagnets.apk aligned.apk
+          $BT/apksigner verify MagikMagnets.apk
           rm magik.jks
       - uses: actions/upload-artifact@v4
         with:
           name: MagikMagnets-apk
-          path: MagikMagnets-*.apk
+          path: MagikMagnets.apk
+      - name: Publish test download
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete test-build --yes --cleanup-tag 2>/dev/null || true
+          gh release create test-build MagikMagnets.apk --title "Test build ${{ github.run_number }}" --notes "Open this page on the Android phone and tap MagikMagnets.apk to install." --prerelease

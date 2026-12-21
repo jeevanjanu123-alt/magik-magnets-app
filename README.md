@@ -9,4 +9,4 @@ The Magik Magnets studio (https://magnets.magikballoons.com/app/) as an installa
 - `scripts/patch-android.py` — adds the plugin, camera/Wi-Fi permissions, icon and version to the Android project.
 - `.github/workflows/android.yml` — every push to `main` builds a signed APK (Actions → latest run → Artifacts).
 
-The signing key lives only in the repository secrets `KEYSTORE_B64` / `KEYSTORE_PASS` (and the owner's backup).
+Test builds are signed with `keys/test.jks` (testing only). Play Store builds use the private key from the repository secrets `KEYSTORE_B64` / `KEYSTORE_PASS` when they exist. Every build is published as the `test-build` release.
