@@ -18,6 +18,8 @@ if 'android.hardware.camera' not in m:
     m = m.replace('</manifest>', '    <uses-feature android:name="android.hardware.camera" android:required="false" />\n</manifest>')
 if 'largeHeap' not in m:
     m = m.replace('<application', '<application\n        android:largeHeap="true"', 1)
+if 'usesCleartextTraffic' not in m:  # printers on the Wi-Fi speak plain http (IPP on port 631)
+    m = m.replace('<application', '<application\n        android:usesCleartextTraffic="true"', 1)
 open(man, 'w').write(m)
 
 g = 'android/app/build.gradle'

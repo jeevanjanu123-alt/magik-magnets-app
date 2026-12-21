@@ -15,6 +15,9 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.ColorSpace;
 import android.graphics.Matrix;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
 import android.net.nsd.NsdManager;
 import android.net.nsd.NsdServiceInfo;
 import android.net.wifi.WifiManager;
@@ -149,7 +152,7 @@ public class MagikPrintPlugin extends Plugin {
                 try (OutputStream os = c.getOutputStream()) { os.write(body); }
                 call.resolve(answer(c));
             } catch (Exception e) {
-                call.reject("Printer did not answer: " + e.getMessage());
+                call.reject("Printer did not answer: " + e.getClass().getSimpleName() + " " + e.getMessage());
             } finally {
                 if (c != null) c.disconnect();
             }
@@ -198,7 +201,7 @@ public class MagikPrintPlugin extends Plugin {
             } catch (OutOfMemoryError e) {
                 call.reject("Not enough memory to print this sheet. Close other apps and try again.");
             } catch (Exception e) {
-                call.reject("Printer did not answer: " + e.getMessage());
+                call.reject("Printer did not answer: " + e.getClass().getSimpleName() + " " + e.getMessage());
             } finally {
                 if (bm != null) bm.recycle();
                 if (c != null) c.disconnect();
@@ -206,8 +209,24 @@ public class MagikPrintPlugin extends Plugin {
         });
     }
 
-    private static HttpURLConnection open(String url, int connectMs, int readMs) throws IOException {
-        HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+    /* The printer's own Wi-Fi (DIRECT-…-EPSON) or a stall router often has no internet. Android then sends app
+       traffic over mobile data, which cannot reach the printer. So always talk to the printer over Wi-Fi. */
+    private Network wifi() {
+        try {
+            ConnectivityManager cm = (ConnectivityManager) getContext().getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return null;
+            for (Network n : cm.getAllNetworks()) {
+                NetworkCapabilities nc = cm.getNetworkCapabilities(n);
+                if (nc != null && nc.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) return n;
+            }
+        } catch (Exception ignored) { }
+        return null;
+    }
+
+    private HttpURLConnection open(String url, int connectMs, int readMs) throws IOException {
+        URL u = new URL(url);
+        Network n = wifi();
+        HttpURLConnection c = (HttpURLConnection) (n != null ? n.openConnection(u) : u.openConnection());
         c.setRequestMethod("POST");
         c.setDoOutput(true);
         c.setConnectTimeout(connectMs);
