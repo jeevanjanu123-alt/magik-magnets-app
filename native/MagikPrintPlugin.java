@@ -33,6 +33,9 @@ import com.getcapacitor.annotation.CapacitorPlugin;
 
 import java.io.BufferedOutputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -191,13 +194,43 @@ public class MagikPrintPlugin extends Plugin {
                     Bitmap s = Bitmap.createScaledBitmap(bm, w, h, true);
                     bm.recycle(); bm = s;
                 }
-                c = open(url, 8000, 180000);
-                c.setChunkedStreamingMode(64 * 1024);
-                try (OutputStream os = new BufferedOutputStream(c.getOutputStream(), 256 * 1024)) {
-                    os.write(Base64.decode(ipp, Base64.DEFAULT));
-                    writePwg(os, bm, dpi, ptW, ptH, mediaType, quality, sizeName);
+                // 1) make the whole print file first, 2) send it with its size given up front
+                //    (some printers drop uploads of unknown length), 3) try again if the Wi-Fi drops it
+                File f = File.createTempFile("sheet", ".ipp", getContext().getCacheDir());
+                try {
+                    try (OutputStream fo = new BufferedOutputStream(new FileOutputStream(f), 256 * 1024)) {
+                        fo.write(Base64.decode(ipp, Base64.DEFAULT));
+                        writePwg(fo, bm, dpi, ptW, ptH, mediaType, quality, sizeName);
+                    }
+                    bm.recycle(); bm = null;
+                    long total = f.length();
+                    IOException last = null;
+                    for (int attempt = 0; attempt < 3; attempt++) {
+                        long sent = 0;
+                        try {
+                            c = open(url, 8000, 180000);
+                            c.setFixedLengthStreamingMode(total);
+                            try (OutputStream os = new BufferedOutputStream(c.getOutputStream(), 256 * 1024);
+                                 FileInputStream in = new FileInputStream(f)) {
+                                byte[] buf = new byte[256 * 1024];
+                                int n;
+                                while ((n = in.read(buf)) > 0) { os.write(buf, 0, n); sent += n; }
+                            }
+                            JSObject r = answer(c);
+                            r.put("bytes", total);
+                            call.resolve(r);
+                            return;
+                        } catch (IOException e) {
+                            last = new IOException(e.getClass().getSimpleName() + " " + e.getMessage() + " (sent " + (sent / 1024) + " of " + (total / 1024) + " KB)");
+                            if (c != null) { c.disconnect(); c = null; }
+                            try { Thread.sleep(3000); } catch (InterruptedException ignored) { }
+                        }
+                    }
+                    throw last;
+                } finally {
+                    //noinspection ResultOfMethodCallIgnored
+                    f.delete();
                 }
-                call.resolve(answer(c));
             } catch (OutOfMemoryError e) {
                 call.reject("Not enough memory to print this sheet. Close other apps and try again.");
             } catch (Exception e) {
