@@ -31,6 +31,7 @@ import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 
+import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -39,15 +40,18 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.net.HttpURLConnection;
 import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.Socket;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
@@ -147,17 +151,10 @@ public class MagikPrintPlugin extends Plugin {
         final String ipp = call.getString("ipp");
         if (url == null || ipp == null) { call.reject("url and ipp are needed"); return; }
         bg.execute(() -> {
-            HttpURLConnection c = null;
             try {
-                byte[] body = Base64.decode(ipp, Base64.DEFAULT);
-                c = open(url, 6000, 15000);
-                c.setFixedLengthStreamingMode(body.length);
-                try (OutputStream os = c.getOutputStream()) { os.write(body); }
-                call.resolve(answer(c));
+                call.resolve(post(url, Base64.decode(ipp, Base64.DEFAULT), null, 15000));
             } catch (Exception e) {
                 call.reject("Printer did not answer: " + e.getClass().getSimpleName() + " " + e.getMessage());
-            } finally {
-                if (c != null) c.disconnect();
             }
         });
     }
@@ -176,7 +173,6 @@ public class MagikPrintPlugin extends Plugin {
         if (url == null || ipp == null || jpeg == null || w <= 0 || h <= 0) { call.reject("Missing print data"); return; }
         bg.execute(() -> {
             Bitmap bm = null;
-            HttpURLConnection c = null;
             try {
                 byte[] img = Base64.decode(jpeg, Base64.DEFAULT);
                 BitmapFactory.Options o = new BitmapFactory.Options();
@@ -206,23 +202,15 @@ public class MagikPrintPlugin extends Plugin {
                     long total = f.length();
                     IOException last = null;
                     for (int attempt = 0; attempt < 3; attempt++) {
-                        long sent = 0;
                         try {
-                            c = open(url, 8000, 180000);
-                            c.setFixedLengthStreamingMode(total);
-                            try (OutputStream os = new BufferedOutputStream(c.getOutputStream(), 256 * 1024);
-                                 FileInputStream in = new FileInputStream(f)) {
-                                byte[] buf = new byte[256 * 1024];
-                                int n;
-                                while ((n = in.read(buf)) > 0) { os.write(buf, 0, n); sent += n; }
-                            }
-                            JSObject r = answer(c);
+                            JSObject r = post(url, null, f, 180000);
                             r.put("bytes", total);
                             call.resolve(r);
                             return;
                         } catch (IOException e) {
-                            last = new IOException(e.getClass().getSimpleName() + " " + e.getMessage() + " (sent " + (sent / 1024) + " of " + (total / 1024) + " KB)");
-                            if (c != null) { c.disconnect(); c = null; }
+                            last = e;
+                            // the whole sheet reached the printer: never send it again (no double prints)
+                            if (e instanceof SendError && ((SendError) e).complete) throw e;
                             try { Thread.sleep(3000); } catch (InterruptedException ignored) { }
                         }
                     }
@@ -237,7 +225,6 @@ public class MagikPrintPlugin extends Plugin {
                 call.reject("Printer did not answer: " + e.getClass().getSimpleName() + " " + e.getMessage());
             } finally {
                 if (bm != null) bm.recycle();
-                if (c != null) c.disconnect();
             }
         });
     }
@@ -256,35 +243,105 @@ public class MagikPrintPlugin extends Plugin {
         return null;
     }
 
-    private HttpURLConnection open(String url, int connectMs, int readMs) throws IOException {
+    /* A small HTTP/1.1 client just for the printer. Android's built-in one gets confused when a printer sends
+       "100 Continue" during a big upload, and cannot show what a printer said when it stops an upload early. */
+    private JSObject post(String url, byte[] small, File file, int readMs) throws IOException {
         URL u = new URL(url);
+        String host = u.getHost();
+        int port = u.getPort() > 0 ? u.getPort() : 631;
+        String path = u.getFile().isEmpty() ? "/" : u.getFile();
+        long len = file != null ? file.length() : small.length;
         Network n = wifi();
-        HttpURLConnection c = (HttpURLConnection) (n != null ? n.openConnection(u) : u.openConnection());
-        c.setRequestMethod("POST");
-        c.setDoOutput(true);
-        c.setConnectTimeout(connectMs);
-        c.setReadTimeout(readMs);
-        c.setRequestProperty("Content-Type", "application/ipp");
-        c.setRequestProperty("Accept", "application/ipp");
-        return c;
+        Socket sock = n != null ? n.getSocketFactory().createSocket() : new Socket();
+        long sent = 0;
+        try {
+            sock.connect(new InetSocketAddress(host, port), 8000);
+            sock.setSoTimeout(readMs);
+            InputStream in = new BufferedInputStream(sock.getInputStream());
+            IOException writeErr = null;
+            try {
+                OutputStream os = new BufferedOutputStream(sock.getOutputStream(), 256 * 1024);
+                os.write(("POST " + path + " HTTP/1.1\r\nHost: " + host + ":" + port + "\r\nContent-Type: application/ipp\r\n"
+                        + "Accept: application/ipp\r\nContent-Length: " + len + "\r\nUser-Agent: MagikMagnets/1\r\nConnection: close\r\n\r\n")
+                        .getBytes(StandardCharsets.US_ASCII));
+                if (file != null) {
+                    try (FileInputStream fi = new FileInputStream(file)) {
+                        byte[] buf = new byte[256 * 1024];
+                        int k;
+                        while ((k = fi.read(buf)) > 0) { os.write(buf, 0, k); sent += k; }
+                    }
+                } else { os.write(small); sent = len; }
+                os.flush();
+            } catch (IOException e) {
+                writeErr = e; // the printer may have answered and closed early: try to read its answer
+            }
+            int code;
+            Map<String, String> hdr;
+            try {
+                while (true) {
+                    String status = line(in);
+                    if (status == null) throw new IOException("no answer");
+                    String[] parts = status.split(" ");
+                    code = parts.length > 1 ? Integer.parseInt(parts[1].trim()) : 0;
+                    hdr = new HashMap<>();
+                    String h;
+                    while ((h = line(in)) != null && !h.isEmpty()) {
+                        int i = h.indexOf(':');
+                        if (i > 0) hdr.put(h.substring(0, i).trim().toLowerCase(Locale.ROOT), h.substring(i + 1).trim());
+                    }
+                    if (code != 100) break; // skip "100 Continue"
+                }
+            } catch (IOException e) {
+                IOException x = writeErr != null ? writeErr : e;
+                throw new SendError(x.getClass().getSimpleName() + " " + x.getMessage() + " (sent " + (sent / 1024) + " of " + (len / 1024) + " KB)", sent >= len);
+            }
+            ByteArrayOutputStream body = new ByteArrayOutputStream();
+            byte[] buf = new byte[16384];
+            if ("chunked".equalsIgnoreCase(hdr.get("transfer-encoding"))) {
+                while (true) {
+                    String sz = line(in);
+                    if (sz == null) break;
+                    int semi = sz.indexOf(';');
+                    int size = Integer.parseInt((semi >= 0 ? sz.substring(0, semi) : sz).trim(), 16);
+                    if (size == 0) break;
+                    int left = size;
+                    while (left > 0) { int k = in.read(buf, 0, Math.min(buf.length, left)); if (k < 0) break; body.write(buf, 0, k); left -= k; }
+                    line(in);
+                }
+            } else if (hdr.containsKey("content-length")) {
+                int left = Integer.parseInt(hdr.get("content-length"));
+                while (left > 0) { int k = in.read(buf, 0, Math.min(buf.length, left)); if (k < 0) break; body.write(buf, 0, k); left -= k; }
+            } else {
+                int k;
+                while ((k = in.read(buf)) > 0) body.write(buf, 0, k);
+            }
+            byte[] b = body.toByteArray();
+            JSObject r = new JSObject();
+            r.put("http", code);
+            r.put("status", b.length >= 4 ? ((b[2] & 0xff) << 8) | (b[3] & 0xff) : -1);
+            r.put("body", Base64.encodeToString(b, Base64.NO_WRAP));
+            r.put("sent", sent);
+            r.put("early", writeErr != null);
+            return r;
+        } finally {
+            try { sock.close(); } catch (Exception ignored) { }
+        }
     }
 
-    private static JSObject answer(HttpURLConnection c) throws IOException {
-        int http = c.getResponseCode();
-        InputStream in = http >= 400 ? c.getErrorStream() : c.getInputStream();
+    static class SendError extends IOException {
+        final boolean complete;
+        SendError(String m, boolean complete) { super(m); this.complete = complete; }
+    }
+
+    private static String line(InputStream in) throws IOException {
         ByteArrayOutputStream b = new ByteArrayOutputStream();
-        if (in != null) {
-            byte[] buf = new byte[16384];
-            int n;
-            while ((n = in.read(buf)) > 0) b.write(buf, 0, n);
-            in.close();
+        int c;
+        while ((c = in.read()) >= 0) {
+            if (c == '\n') break;
+            if (c != '\r') b.write(c);
         }
-        byte[] body = b.toByteArray();
-        JSObject r = new JSObject();
-        r.put("http", http);
-        r.put("status", body.length >= 4 ? ((body[2] & 0xff) << 8) | (body[3] & 0xff) : -1);
-        r.put("body", Base64.encodeToString(body, Base64.NO_WRAP));
-        return r;
+        if (c < 0 && b.size() == 0) return null;
+        return new String(b.toByteArray(), StandardCharsets.ISO_8859_1);
     }
 
     /* ---------------- PWG Raster (PWG 5102.4), 8-bit sRGB ---------------- */
