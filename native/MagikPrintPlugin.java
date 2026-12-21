@@ -45,6 +45,12 @@ import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.security.SecureRandom;
+import java.security.cert.X509Certificate;
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLSocket;
+import javax.net.ssl.TrustManager;
+import javax.net.ssl.X509TrustManager;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -152,7 +158,12 @@ public class MagikPrintPlugin extends Plugin {
         if (url == null || ipp == null) { call.reject("url and ipp are needed"); return; }
         bg.execute(() -> {
             try {
-                call.resolve(post(url, Base64.decode(ipp, Base64.DEFAULT), null, 15000));
+                byte[] body = Base64.decode(ipp, Base64.DEFAULT);
+                boolean tls = call.getBoolean("tls", false);
+                JSObject r = post(url, body, null, 15000, tls);
+                if (!tls && r.getInteger("http", 0) == 426) { r = post(url, body, null, 15000, true); tls = true; }
+                r.put("tls", tls);
+                call.resolve(r);
             } catch (Exception e) {
                 call.reject("Printer did not answer: " + e.getClass().getSimpleName() + " " + e.getMessage());
             }
@@ -170,6 +181,7 @@ public class MagikPrintPlugin extends Plugin {
         final int ptW = call.getInt("ptW", 0), ptH = call.getInt("ptH", 0), quality = call.getInt("quality", 0);
         final String mediaType = call.getString("mediaType", "");
         final String sizeName = call.getString("sizeName", "");
+        final boolean tlsFirst = call.getBoolean("tls", false);
         if (url == null || ipp == null || jpeg == null || w <= 0 || h <= 0) { call.reject("Missing print data"); return; }
         bg.execute(() -> {
             Bitmap bm = null;
@@ -203,7 +215,11 @@ public class MagikPrintPlugin extends Plugin {
                     IOException last = null;
                     for (int attempt = 0; attempt < 3; attempt++) {
                         try {
-                            JSObject r = post(url, null, f, 180000);
+                            boolean tls = tlsFirst;
+                            JSObject r = post(url, null, f, 180000, tls);
+                            // 426 "Upgrade Required": this printer only takes jobs over an encrypted connection
+                            if (!tls && r.getInteger("http", 0) == 426) { r = post(url, null, f, 180000, true); tls = true; }
+                            r.put("tls", tls);
                             r.put("bytes", total);
                             call.resolve(r);
                             return;
@@ -245,7 +261,7 @@ public class MagikPrintPlugin extends Plugin {
 
     /* A small HTTP/1.1 client just for the printer. Android's built-in one gets confused when a printer sends
        "100 Continue" during a big upload, and cannot show what a printer said when it stops an upload early. */
-    private JSObject post(String url, byte[] small, File file, int readMs) throws IOException {
+    private JSObject post(String url, byte[] small, File file, int readMs, boolean tls) throws IOException {
         URL u = new URL(url);
         String host = u.getHost();
         int port = u.getPort() > 0 ? u.getPort() : 631;
@@ -257,6 +273,12 @@ public class MagikPrintPlugin extends Plugin {
         try {
             sock.connect(new InetSocketAddress(host, port), 8000);
             sock.setSoTimeout(readMs);
+            if (tls) { // printers use their own self-made certificate: encrypt, but do not check who signed it
+                SSLSocket ssl = (SSLSocket) printerTls().createSocket(sock, host, port, true);
+                ssl.setSoTimeout(readMs);
+                ssl.startHandshake();
+                sock = ssl;
+            }
             InputStream in = new BufferedInputStream(sock.getInputStream());
             IOException writeErr = null;
             try {
@@ -325,6 +347,24 @@ public class MagikPrintPlugin extends Plugin {
             return r;
         } finally {
             try { sock.close(); } catch (Exception ignored) { }
+        }
+    }
+
+    private static javax.net.ssl.SSLSocketFactory tlsFactory;
+    private static synchronized javax.net.ssl.SSLSocketFactory printerTls() throws IOException {
+        if (tlsFactory != null) return tlsFactory;
+        try {
+            TrustManager[] tm = { new X509TrustManager() {
+                @Override public void checkClientTrusted(X509Certificate[] c, String a) { }
+                @Override public void checkServerTrusted(X509Certificate[] c, String a) { }
+                @Override public X509Certificate[] getAcceptedIssuers() { return new X509Certificate[0]; }
+            } };
+            SSLContext ctx = SSLContext.getInstance("TLS");
+            ctx.init(null, tm, new SecureRandom());
+            tlsFactory = ctx.getSocketFactory();
+            return tlsFactory;
+        } catch (Exception e) {
+            throw new IOException("TLS not available: " + e.getMessage());
         }
     }
 
