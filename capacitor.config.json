@@ -1,6 +1,6 @@
 {
   "appId": "com.magikmagnets.app",
-  "appName": "Magik Magnets",
+  "appName": "Magik Magnets Booth",
   "webDir": "www",
   "server": {
     "url": "https://magnets.magikballoons.com/app/",
@@ -13,5 +13,5 @@
   "android": {
     "backgroundColor": "#2b1633"
   },
-  "appendUserAgent": "MagikMagnetsApp/1"
+  "appendUserAgent": "MagikMagnetsApp/2"
 }

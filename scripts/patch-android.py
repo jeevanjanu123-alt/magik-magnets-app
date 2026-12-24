@@ -25,7 +25,7 @@ open(man, 'w').write(m)
 g = 'android/app/build.gradle'
 b = open(g).read()
 b = re.sub(r'versionCode \d+', f'versionCode {run}', b)
-b = re.sub(r'versionName "[^"]*"', f'versionName "1.0.{run}"', b)
+b = re.sub(r'versionName "[^"]*"', f'versionName "2.0.{run}"', b)
 open(g, 'w').write(b)
 
 # launcher icon from assets/icon.png (plain PNG icons, no adaptive xml)

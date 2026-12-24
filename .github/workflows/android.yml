@@ -41,16 +41,24 @@ jobs:
           BT=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)
           IN=android/app/build/outputs/apk/release/app-release-unsigned.apk
           $BT/zipalign -f -p 4 $IN aligned.apk
-          $BT/apksigner sign --ks magik.jks --ks-key-alias magik --ks-pass env:KS_PASS --key-pass env:KS_PASS --out MagikMagnets.apk aligned.apk
-          $BT/apksigner verify MagikMagnets.apk
+          $BT/apksigner sign --ks magik.jks --ks-key-alias magik --ks-pass env:KS_PASS --key-pass env:KS_PASS --out MagikMagnetsBooth.apk aligned.apk
+          $BT/apksigner verify MagikMagnetsBooth.apk
           rm magik.jks
       - uses: actions/upload-artifact@v4
         with:
-          name: MagikMagnets-apk
-          path: MagikMagnets.apk
+          name: MagikMagnetsBooth-apk
+          path: MagikMagnetsBooth.apk
       - name: Publish test download
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release delete test-build --yes --cleanup-tag 2>/dev/null || true
-          gh release create test-build MagikMagnets.apk --title "Test build ${{ github.run_number }}" --notes "Open this page on the Android phone and tap MagikMagnets.apk to install." --prerelease
+          gh release create test-build MagikMagnetsBooth.apk --title "Test build ${{ github.run_number }}" --notes "Open this page on the Android phone and tap MagikMagnetsBooth.apk to install." --prerelease
+      - name: Publish customer download (stable link)
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # https://github.com/<repo>/releases/latest/download/MagikMagnetsBooth.apk always points at this build
+          TAG=v2.0.${{ github.run_number }}
+          gh release create $TAG MagikMagnetsBooth.apk --title "Magik Magnets Booth 2.0.${{ github.run_number }}" --notes "Magik Magnets Booth for Android. Install: open this link on the phone, tap the file, allow installing from this source." --latest
