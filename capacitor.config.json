@@ -11,7 +11,8 @@
     "errorPath": "offline.html"
   },
   "android": {
-    "backgroundColor": "#2b1633"
+    "backgroundColor": "#2b1633",
+    "adjustMarginsForEdgeToEdge": "disable"
   },
   "appendUserAgent": "MagikMagnetsApp/2"
 }
